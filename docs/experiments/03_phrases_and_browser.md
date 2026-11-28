@@ -651,3 +651,41 @@ Reading: dynamic int8 is not acceptable as is — harmless on PopSign but a sign
 ASL Signs held-out signers. fp16 halves the download with no detectable difference (3–5 changed
 decodes); slower on CPU (no native fp16), so only worth it for WebGPU — measure in the browser before
 shipping. Static (calibrated) int8 or excluding sensitive layers would be the next try if size matters.
+
+### Phrase-training profile and the short-clip pre-check (2026-11-28)
+
+**Profile** (`islr.phrases.profile_train`, Kaggle `islr-profile-phrases07`, T4; the frozen phrases07
+recipe through train.py's own parser, real bucketed batches: 176 distinct padded lengths in 300 steps,
+median 206 frames; untimed warm-up, both settings from one snapshot on the same batches;
+`results/kaggle/profile-phrases07/out/profile.json`):
+
+| phase (synced) | median | share |
+|---|---|---|
+| backward | 77 ms | 49.9 % |
+| forward | 64 ms | 40.3 % |
+| spatial affine | 5.4 ms | 3.4 % |
+| optimizer step (every 2nd step) | 7.1 ms | 2.6 % |
+| CTC loss | 2.3 ms | 1.4 % |
+| H2D copy | 1.9 ms | 1.3 % |
+| data wait | 0.3 ms | 1.1 % |
+
+Unsynced wall 160 ms / step (≈ 1250 steps in 3.3 min, as the runs' ~4 min epochs with validation);
+synced sum − wall = 1.0 s over 300 steps, so almost nothing is hidden by overlap and nothing needs to be.
+`cudnn.benchmark = True`: 171 → 168 ms / step on the first 50 steps, 160 → 163 ms on the rest — no
+gain. Reading: training is GPU-compute-bound (forward + backward 90 %); the data-side clean-ups
+(pre-cached keys, non_blocking, persistent validation workers, fewer syncs) could save at most the ~4 %
+of data wait + H2D + loss bookkeeping, and moving the affine draws to the GPU (3.4 %) would change the
+RNG stream. None adopted; `cudnn.benchmark` stays off. Speed would have to come from the model
+(attention / convolution cost, a working `torch.compile`).
+
+**Short clips** (frozen phrases07 per-clip CSVs, selection-side sets only; detected-hand frames ≈
+`n_frames × hand_frac`). ASL Signs fold 0 (clips cut to the sign, so hand_frac reflects tracking):
+poorly tracked clips (hand_frac < 0.5) score 15–20 points lower at every length; among well-tracked
+clips only ≤ 6 detected frames is clearly worse (56.2 % vs 75–81 % at 7–25 frames; > 40 frames 68.9 %),
+and within each sign the shorter-than-median well-tracked clips do slightly better (+4.0 %, 134 vs 105
+signs, p = 0.07). By within-sign thirds of all clips, the middle third is best everywhere — ASL Signs
+short / mid / long 61.5 / 75.2 / 67.0 % (short worse: tracking), PopSign development 85.9 / 91.2 /
+84.5 % (short − long +0.8 %, p = 0.4), ASL Citizen val 78.8 / 84.5 / 86.0 % (p = 0.065, 36 signs).
+(PopSign and ASL Citizen clips include rest frames, so their hand_frac is not a tracking measure.)
+Reading: no consistent short-clip penalty of the kind a 31-frame convolution kernel would cause — the
+kernel-size ablation moves down; long clips are as much a weak spot.
