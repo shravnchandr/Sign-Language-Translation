@@ -597,3 +597,16 @@ other two) and, when the last batch of a window was non-finite, skipped the step
 window into the next (now the window ends on schedule). Unchanged whenever a window has gradients —
 every run so far. Note: `check_freeze --profile` requires `phrases/train.py` to equal the spec's
 commit, so check older specs from their own commit (e.g. a `git worktree`).
+
+### Batched evaluation (2026-11-28, from the code audit)
+
+`cross_dataset` and `sign_reliability` ran one clip per forward pass; both now use
+`cross_dataset.batched_forward` (length-sorted batches, `--batch-size`, default 64; 1 = one at a
+time; zero padding is masked by every padding-sensitive step of the model). Checked against the
+previous code on the WLASL test half (808 clips, frozen phrases07, CPU): `cross_dataset` per-clip CSV
+and summary byte-identical, 64 → 17 s (including release validation); `sign_reliability.score_clips`
+identical in every decision (ranked top-5, exact, emitted signs, top-k), 19 → 4 s, with the pooled /
+emitted probabilities within 1.7e-6 (batched matmul rounding) — a threshold derived from them can
+move in the 6th decimal, so compare reliability files made with the same batch size.
+`phrases/breakdown.py` is unchanged: its time is mostly the phrase rebuild, and it needs the ASL Signs
+release, which is not local, so a batched version could not be checked against the old one.

@@ -68,6 +68,28 @@ def mcnemar(a: pd.Series, b: pd.Series) -> dict:
     return {"before": float(a.mean()), "after": float(b.mean()), "gained": up, "lost": down, "p": p}
 
 
+@torch.no_grad()
+def batched_forward(model, xs: list, batch_size: int, device=None, per_frame: bool = True) -> list:
+    """Model outputs (float32, CPU) for many (T, IN_FEAT) inputs, in length-sorted batches of
+    batch_size (zero-padded, masked — the model masks every padding-sensitive step), each cut back
+    to its own frames when per_frame (CTC) — the values of one input at a time up to float rounding
+    (identical per-clip results on the WLASL test half, 2026-11-28)."""
+    device = device or torch.device("cpu")
+    out = [None] * len(xs)
+    order = sorted(range(len(xs)), key=lambda i: len(xs[i]))
+    for k in range(0, len(order), batch_size):
+        idx = order[k : k + batch_size]
+        L = max(len(xs[i]) for i in idx)
+        t = torch.zeros(len(idx), L, xs[idx[0]].shape[1])
+        m = torch.zeros(len(idx), L, dtype=torch.bool)
+        for j, i in enumerate(idx):
+            t[j, : len(xs[i])], m[j, : len(xs[i])] = xs[i], True
+        o = model(t.float().to(device), m.to(device)).float().cpu()
+        for j, i in enumerate(idx):
+            out[i] = o[j, : len(xs[i])] if per_frame else o[j]
+    return out
+
+
 def partition_rows(df: pd.DataFrame, release: dict, spec: str, score_final: bool) -> tuple[pd.DataFrame, dict]:
     """The rows of one part of a committed signer partition (popsign_test_split.json format), refusing a
     manifest written for another release or one that does not account for every signer in it."""
@@ -109,6 +131,7 @@ def main() -> None:
     p.add_argument("--n-heads", type=int, default=4, help="isolated checkpoints only")
     p.add_argument("--iso-max-frames", type=int, default=128)
     p.add_argument("--max-frames", type=int, default=384)
+    p.add_argument("--batch-size", type=int, default=64, help="clips per forward pass (1 = one at a time)")
     p.add_argument("--out", type=Path)
     p.add_argument("--per-clip", type=Path, help="CSV: one row per clip")
     p.add_argument("--signers", choices=["all", "train", "test"], default="all",
@@ -139,13 +162,15 @@ def main() -> None:
     model = model.to(device).eval()
     blank = len(sign2idx)
 
-    @torch.no_grad()
-    def predict(coords: torch.Tensor, presence: torch.Tensor) -> dict:
-        """Scores for the clip's label y (closure var): correct, top5 [, pooled, decode]. Features by
-        the data contract: phrase models segment to the hand span, isolated models do not."""
-        x = clip_input(coords, presence, args.max_frames if phrase else args.iso_max_frames, trim=phrase)
-        t = x[None].float().to(device)
-        out = model(t, torch.ones(1, len(x), dtype=torch.bool, device=device))[0]
+    def infer(xs: list) -> list:
+        return batched_forward(model, xs, args.batch_size, device, per_frame=phrase)
+
+    def features(coords: torch.Tensor, presence: torch.Tensor) -> torch.Tensor:
+        """Model input by the data contract: phrase models segment to the hand span, isolated models do not."""
+        return clip_input(coords, presence, args.max_frames if phrase else args.iso_max_frames, trim=phrase)
+
+    def score(out: torch.Tensor, y: int) -> dict:
+        """Scores for label y: correct, top5 [, pooled, decode]."""
         if not phrase:
             return {"correct": out.argmax().item() == y, "top5": y in out.topk(5).indices.tolist(),
                     "pred": out.argmax().item()}
@@ -154,7 +179,7 @@ def main() -> None:
             if c != prev and c != blank:
                 hyp.append(c)
             prev = c
-        pooled = out.float().log_softmax(-1)[:, :blank].max(0).values
+        pooled = out.log_softmax(-1)[:, :blank].max(0).values
         top5 = pooled.topk(5).indices.tolist()
         return {"correct": hyp == [y], "top5": y in top5, "pooled": top5[0] == y,
                 "contains": y in hyp, "n_tokens": len(hyp), "pred": top5[0]}
@@ -183,15 +208,15 @@ def main() -> None:
     if args.partition:
         df, partition = partition_rows(df, release, args.partition, args.score_final)
     env = _open_lmdb_env(str(lmdb_path))  # the handle require_accepted opened (one env per process)
-    rows = []
+    rows, inputs = [], []
     with env.begin() as txn:
         for r in df.itertuples():
             coords, presence = load_clip(txn.get(lmdb_key(r.path)))
-            y = sign2idx[r.sign]
             raw = coords.clone()
             raw[:, 0::3] /= r.aspect_k
             raw[:, 2::3] /= r.aspect_k
             pres = presence.numpy() > 0
+            inputs += [features(coords, presence), features(raw, presence), features(*one_hand(coords, presence))]
             rows.append(dict(path=r.path, sign=r.sign, signer=r.participant_id,
                              synonym=bool(r.synonym),
                              kind=getattr(r, "kind", "synonym" if r.synonym else "identical"),
@@ -199,9 +224,12 @@ def main() -> None:
                              two_hands=bool(pres.all(1).any()) if r.both_hands < 0 else r.both_hands > 0,
                              n_frames=len(coords), hand_frac=float(pres.any(1).mean()),
                              aspect_k=r.aspect_k, ratio_raw=r.ratio_raw, fps=r.fps,
-                             source=r.source, **predict(coords, presence),
-                             uncorrected=predict(raw, presence)["correct"],
-                             one_hand=predict(*one_hand(coords, presence))["correct"]))
+                             source=r.source))
+    outs = infer(inputs)
+    for i, row in enumerate(rows):
+        y = sign2idx[row["sign"]]
+        row.update(**score(outs[3 * i], y), uncorrected=score(outs[3 * i + 1], y)["correct"],
+                   one_hand=score(outs[3 * i + 2], y)["correct"])
     res = pd.DataFrame(rows)
 
     two = res[res["two_hands"]]

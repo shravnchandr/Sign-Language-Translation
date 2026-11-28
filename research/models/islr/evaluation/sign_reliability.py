@@ -42,6 +42,7 @@ from ..core.data.vocab import load_base
 from ..core.data.dataset import _open_lmdb_env, signer_fold_split
 from ..core.data.validate import require_accepted
 from ..export.export_onnx import load_ctc_model
+from .cross_dataset import batched_forward
 
 
 def _env(path: Path):
@@ -49,28 +50,28 @@ def _env(path: Path):
 
 
 def score_clips(model, df: pd.DataFrame, lmdb_path: Path, sign2idx: dict, max_frames: int,
-                source: str) -> pd.DataFrame:
+                source: str, batch_size: int = 64) -> pd.DataFrame:
     blank = len(sign2idx)
+    with _env(lmdb_path).begin() as txn:
+        xs = [clip_input(*load_clip(txn.get(lmdb_key(r.path))), max_frames, trim=True) for r in df.itertuples()]
+    outs = batched_forward(model, xs, batch_size)
     rows = []
-    with _env(lmdb_path).begin() as txn, torch.no_grad():
-        for r in df.itertuples():
-            x = clip_input(*load_clip(txn.get(lmdb_key(r.path))), max_frames, trim=True)
-            out = model(x[None].float(), torch.ones(1, len(x), dtype=torch.bool))[0]
-            hyp, prev = [], None
-            for c in out.argmax(-1).tolist():
-                if c != prev and c != blank:
-                    hyp.append(c)
-                prev = c
-            probs = out.float().softmax(-1)
-            pooled = probs[:, :blank].max(0).values
-            top = pooled.topk(5)
-            y = sign2idx[r.sign]
-            emitted = emitted_scores(out.float(), blank)
-            assert [c for c, _ in emitted] == hyp, (r.path, emitted, hyp)
-            rows.append(dict(source=source, signer=r.participant_id, sign=y,
-                             ranked=top.indices.tolist(), p1=float(top.values[0]),
-                             exact=hyp == [y], emitted=[c for c, _ in emitted],
-                             emitted_scores=[v for _, v in emitted]))
+    for r, out in zip(df.itertuples(), outs):
+        hyp, prev = [], None
+        for c in out.argmax(-1).tolist():
+            if c != prev and c != blank:
+                hyp.append(c)
+            prev = c
+        probs = out.softmax(-1)
+        pooled = probs[:, :blank].max(0).values
+        top = pooled.topk(5)
+        y = sign2idx[r.sign]
+        emitted = emitted_scores(out, blank)
+        assert [c for c, _ in emitted] == hyp, (r.path, emitted, hyp)
+        rows.append(dict(source=source, signer=r.participant_id, sign=y,
+                         ranked=top.indices.tolist(), p1=float(top.values[0]),
+                         exact=hyp == [y], emitted=[c for c, _ in emitted],
+                         emitted_scores=[v for _, v in emitted]))
     res = pd.DataFrame(rows)
     for k in (1, 3, 5):
         res[f"top{k}"] = [y in t[:k] for y, t in zip(res["sign"], res["ranked"])]
@@ -188,6 +189,7 @@ def main() -> None:
     p.add_argument("--n-folds", type=int, default=7)
     p.add_argument("--wlasl-dir", type=Path, help="WLASL LMDB folder: also score its held-out signer half")
     p.add_argument("--max-frames", type=int, default=384)
+    p.add_argument("--batch-size", type=int, default=64, help="clips per forward pass (1 = one at a time)")
     p.add_argument("--per-clip", type=Path, help="CSV: one row per clip")
     p.add_argument("--out", required=True, type=Path)
     args = p.parse_args()
@@ -204,12 +206,12 @@ def main() -> None:
     df = pd.read_csv(args.data_dir / "train.csv")
     _, va = signer_fold_split(df, args.val_fold, args.n_folds)
     parts = [score_clips(model, df.iloc[va], args.lmdb_path, sign2idx, args.max_frames,
-                         f"asl_signs_fold{args.val_fold}")]
+                         f"asl_signs_fold{args.val_fold}", args.batch_size)]
     if args.wlasl_dir:
         w = pd.read_csv(args.wlasl_dir / "train.csv")
         w = w[w["participant_id"].isin(signer_split(w)["test"])]
         parts.append(score_clips(model, w, args.wlasl_dir / "wlasl.lmdb.mdb", sign2idx,
-                                 args.max_frames, "wlasl_test_half"))
+                                 args.max_frames, "wlasl_test_half", args.batch_size))
     res = pd.concat(parts, ignore_index=True)
 
     summary = {
