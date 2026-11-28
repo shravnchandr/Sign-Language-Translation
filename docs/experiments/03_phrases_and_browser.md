@@ -610,3 +610,44 @@ emitted probabilities within 1.7e-6 (batched matmul rounding) — a threshold de
 move in the 6th decimal, so compare reliability files made with the same batch size.
 `phrases/breakdown.py` is unchanged: its time is mostly the phrase rebuild, and it needs the ASL Signs
 release, which is not local, so a batched version could not be checked against the old one.
+
+### Decoding, calibration and smaller exports for frozen phrases07 — no retraining (2026-11-28)
+
+From the code audit's "free" items. Selection set = the run's own 3,000 validation phrases (ASL
+Signs fold 0: 34503 / 49445 / 62590), rebuilt by `islr.evaluation.decoding` and checked against the
+spec's `val_set` digest 7762260cf014928e (greedy WER 0.2327 = the run's best 0.23263); confirmation
+once on PopSign development (2,677 single signs). No test set used. Output
+`results/evaluation/decoding/frozen07.json`.
+
+| selection set (3,000 phrases) | WER | exact | del | ins | exact vs greedy |
+|---|---|---|---|---|---|
+| greedy (app) | 0.2327 | 54.87 % | 4.6 % | 1.3 % | |
+| prefix beam 5 (no LM) | 0.2317 | 55.10 % | 4.5 % | 1.3 % | +8 / −1 |
+| prefix beam 10 | 0.2318 | 55.07 % | 4.5 % | 1.4 % | +8 / −2 |
+| blank bias −0.5 / −1 / −2 | 0.2337 / 0.2375 / 0.2515 | | 3.6 / 2.8 / 1.6 % | 1.8 / 2.5 / 4.3 % | |
+| blank bias +0.5 / +1 | 0.2338 / 0.2365 | | 5.8 / 7.3 % | 0.9 / 0.6 % | |
+
+Beam search (checked exact against brute force on 300 random 5-frame cases) changes 9–10 of 3,000
+phrases (best of seven settings tried on the same set, so its p = 0.04 is not evidence) and, on
+PopSign development, one clip (+1 / −0; 87.08 → 87.11 %): no detectable difference — greedy stays.
+A blank bias only trades deletions for insertions; every setting raised WER.
+
+Temperature for the app's pooled single-sign score (194 single-sign validation phrases): T = 1.25
+lowers ECE 0.122 → 0.073 (Brier 0.141 → 0.127; mean p1 0.83 against 71 % top-1 — overconfident at
+T = 1); on PopSign development 0.030 → 0.009. The clip ranking barely moves (Spearman 0.997), so
+precision thresholds (sign_reliability) are essentially unchanged: T only matters if the app shows
+the score as a probability.
+
+Smaller exports (`islr.export.quantize_check`; benchmark files in `results/export/quantize-*`, not
+bundles; latency = onnxruntime CPU, one thread, relative only):
+
+| | size | PopSign dev exact (2,675) | ASL Signs fold 0 exact (2,756 sampled) | ms / clip |
+|---|---|---|---|---|
+| fp32 (shipped candidate) | 26.8 MiB | 87.14 % | 69.63 % | 9.9 / 11.3 |
+| int8 dynamic (QUInt8 weights) | 7.0 MiB | 87.21 % (+10 / −8, p 0.81) | **68.98 % (+3 / −21, p = 0.0003)** | 6.6 / 7.5 |
+| fp16 (Casts kept fp32) | 14.2 MiB | 87.14 % (+2 / −2) | 69.67 % (+1 / −0) | 10.4 / 17.8 |
+
+Reading: dynamic int8 is not acceptable as is — harmless on PopSign but a significant loss on the
+ASL Signs held-out signers. fp16 halves the download with no detectable difference (3–5 changed
+decodes); slower on CPU (no native fp16), so only worth it for WebGPU — measure in the browser before
+shipping. Static (calibrated) int8 or excluding sensitive layers would be the next try if size matters.
