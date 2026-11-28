@@ -60,6 +60,8 @@ def main() -> None:
     p.add_argument("--commit", help="expected code revision (default: any clean commit containing the freeze record)")
     p.add_argument("--profile", choices=["phrases05", "phrases06", "phrases07", "phrases07-w50", "phrases07-add4"],
                    help="also require this comparison run's full recipe and extra sources")
+    p.add_argument("--seed", type=int, help="expected seed of a seed replicate (default: the frozen seed); its "
+                   "validation phrases differ (drawn with seed + 1000), the recipe must otherwise match")
     a = p.parse_args()
     spec, fz = json.loads(a.spec.read_text()), json.loads(a.frozen.read_text())
     rel = fz["releases"]
@@ -111,13 +113,15 @@ def main() -> None:
     check(hashlib.sha256(a.init.read_bytes()).hexdigest() == fz["init"]["sha256"], "--init file = the frozen checkpoint bytes")
     check(spec.get("init") == short(a.init.read_bytes()), f"spec init = the frozen checkpoint ({spec.get('init')})")
     rc = spec.get("recipe", {})
-    check(rc.get("seed") == fz["seeds"]["seed"] and rc.get("val_fold") == fz["splits"]["asl_signs_folds"]["val_fold"]
+    seed = fz["seeds"]["seed"] if a.seed is None else a.seed
+    check(rc.get("seed") == seed and rc.get("val_fold") == fz["splits"]["asl_signs_folds"]["val_fold"]
           and rc.get("val_phrases") == fz["seeds"]["val_phrases"], f"seed {rc.get('seed')}, val fold {rc.get('val_fold')}, val phrases {rc.get('val_phrases')}")
     if a.profile:
         same = subprocess.run(["git", "diff", "--quiet", str(code.get("commit")), "--", str(Path(__file__).with_name("train.py"))]).returncode == 0
         check(same, "phrases/train.py here = at the spec's commit (the profile is read through its parser)")
         want, lmdbs = profile_recipe(fz["recipes"], a.profile)
         got = spec.get("recipe", {})
+        want = {**want, "seed": seed}  # a replicate's seed is checked above
         diff = {k: (want.get(k), got.get(k)) for k in sorted((set(want) | set(got)) - PATH_ARGS) if want.get(k) != got.get(k)}
         check(not diff, f"recipe = the frozen {a.profile} profile (all arguments but paths){'; differs: ' + str(diff) if diff else ''}")
         have = [(e.get("release") or {}).get("lmdb") for e in spec.get("extra_data", [])]

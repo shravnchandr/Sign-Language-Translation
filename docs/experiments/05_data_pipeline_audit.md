@@ -1060,3 +1060,35 @@ validated anew anyway.
    phrases, releases) in the reference spec.
 5. Only then the GPU runs (re-score, then phrases05 / phrases07 under one `--frozen-spec`) — even
    if that moves them past tomorrow morning.
+
+### Pre-registration: seed baseline — frozen phrases07 recipe × seeds 42 / 43 / 44 (registered 2026-11-28, before launch)
+
+Purpose: (1) a baseline at current code for every later ablation (frozen phrases07 was trained once,
+at 2de95c1); (2) the run-to-run noise of this recipe, which no comparison so far has measured.
+
+- **Arms.** Profile `phrases07` unchanged; seeds 42, 43, 44; code at the commit that registers this;
+  Kaggle `islr-seed07-s42` / `-s43` / `-s44` (T4); reference spec `islr-reference-spec-phrases05`,
+  `--allow-diff spec_only code`, plus `seed val_set` for 43 / 44 (the trainer draws validation phrases
+  with seed + 1000, so each replicate has its own 3,000 phrases). Each run's spec must pass
+  `check_freeze --commit <this commit> --profile phrases07 [--seed N]`. Training-path changes since
+  2de95c1: `phrases/train.py` step guard (identical whenever an accumulation window holds a backward;
+  runs log non-finite skips) and `core/data/contract.py` (only clips with no pose in any frame, which the
+  accepted releases do not contain). Same releases (accepted ASL Signs, WLASL-all, PopSign), init,
+  vocabulary, folds, epochs / patience, augmentation; `cudnn.benchmark` off as before.
+- **Checkpoint.** The trainer's rule: lowest WER on the run's own validation phrases. Scored once on each
+  set below; no other checkpoint.
+- **Measured per run (no test set):** best own-set validation WER; WER of the chosen checkpoint on the
+  **seed-42 validation phrases** (offline, `islr.evaluation.decoding`'s rebuild, so all runs are
+  compared on one set); single-sign exact decode on ASL Signs fold 0 (`cross_dataset --val-fold 0`,
+  14,076 clips), ASL Citizen validation (1,045 clips), PopSign development (2,677 clips, local
+  `--partition …:development`); paired McNemar for every pair of runs on each real-clip set.
+- **Reproduction check (seed 42 vs frozen phrases07).** GPU training is not bitwise deterministic, so
+  no exact match is expected. Passes iff on each real-clip set |seed 42 − frozen 07| ≤ the largest
+  pairwise difference among seeds 42 / 43 / 44. If it fails, report it and find the cause before any
+  ablation.
+- **Threshold rule for later ablations (fixed now, values after the runs).** Per metric, the noise
+  floor = the largest pairwise difference among the seed runs (plus frozen phrases07 if the
+  reproduction check passes). A later ablation's registered gain on its primary metric must exceed that
+  floor, in addition to its own paired test against the seed-42 baseline (a paired test against one
+  run cannot see training-seed noise).
+- **Not established by any of this:** a product improvement.
