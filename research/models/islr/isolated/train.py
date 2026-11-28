@@ -119,6 +119,23 @@ def train_epoch(
     con_sum, con_n, con_pos = 0.0, 0, 0.0
     disc_correct, disc_total = 0, 0
     optimizer.zero_grad(set_to_none=True)
+    pending = 0  # backward passes accumulated since the last optimizer step
+
+    def optimizer_step():
+        """Unscale → clip → step → update, only if the window holds a backward (a window of
+        only non-finite batches has no gradients: GradScaler.step would raise). The scheduler
+        advances only when the optimizer updated the weights (GradScaler skips on inf / NaN)."""
+        nonlocal pending
+        if pending:
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            scale_before = scaler.get_scale()
+            scaler.step(optimizer)
+            scaler.update()
+            if scheduler is not None and scaler.get_scale() == scale_before:
+                scheduler.step()
+        optimizer.zero_grad(set_to_none=True)
+        pending = 0
 
     # Ganin et al. 2016 schedule: ramps from ~0 at epoch 0 to grl_lambda by mid-training.
     grl_lam = (
@@ -268,18 +285,15 @@ def train_epoch(
             for buf, saved in zip(bn_buffers, bn_snapshot):
                 buf.copy_(saved)
             nonfinite += 1
+            if (idx + 1) % accumulation_steps == 0:  # the window still ends here
+                optimizer_step()
             continue
 
         scaler.scale(loss / accumulation_steps).backward()
+        pending += 1
 
         if (idx + 1) % accumulation_steps == 0:
-            scaler.unscale_(optimizer)
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            scaler.step(optimizer)
-            scaler.update()
-            optimizer.zero_grad(set_to_none=True)
-            if scheduler is not None:
-                scheduler.step()
+            optimizer_step()
 
         batch_loss = loss.item()
         batch_sign = sign_loss.item()
@@ -319,13 +333,7 @@ def train_epoch(
             pbar.set_postfix(postfix)
 
     if len(data_loader) % accumulation_steps != 0:
-        scaler.unscale_(optimizer)
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        scaler.step(optimizer)
-        scaler.update()
-        optimizer.zero_grad(set_to_none=True)
-        if scheduler is not None:
-            scheduler.step()
+        optimizer_step()
 
     if nonfinite:
         print(

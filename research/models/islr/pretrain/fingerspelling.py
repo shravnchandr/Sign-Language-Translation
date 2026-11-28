@@ -208,17 +208,24 @@ def train(args):
     print("\nCTC Pre-training")
     print("-" * 80)
 
+    pending = 0  # backward passes accumulated since the last optimizer step
+
     def _optimizer_step(pbar: tqdm) -> None:
         """Unscale → clip → step → update. Only advances scheduler when the
-        optimizer actually updated weights (GradScaler may skip on NaN/Inf)."""
-        scaler.unscale_(optimizer)
-        nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        scale_before = scaler.get_scale()
-        scaler.step(optimizer)
-        scaler.update()
+        optimizer actually updated weights (GradScaler may skip on NaN/Inf), and
+        only a window holding a backward steps (one of only non-finite batches
+        has no gradients: GradScaler.step would raise)."""
+        nonlocal pending
+        if pending:
+            scaler.unscale_(optimizer)
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            scale_before = scaler.get_scale()
+            scaler.step(optimizer)
+            scaler.update()
+            if scaler.get_scale() == scale_before:
+                scheduler.step()
         optimizer.zero_grad(set_to_none=True)
-        if scaler.get_scale() == scale_before:
-            scheduler.step()
+        pending = 0
         pbar.set_postfix(lr=f"{scheduler.get_last_lr()[0]:.1e}", refresh=False)
 
     for epoch in range(args.epochs):
@@ -270,6 +277,7 @@ def train(args):
                 loss = criterion(log_probs, targets, input_lengths, target_lengths)
                 if torch.isfinite(loss):
                     scaler.scale(loss / args.accum_steps).backward()
+                    pending += 1
                     train_loss += loss.detach()
                     n_train += 1
                 else:  # skip the backward; the window still steps on schedule

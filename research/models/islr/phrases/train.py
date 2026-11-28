@@ -425,15 +425,22 @@ def train(args):
     bn_buffers = [b for n, b in model.named_buffers()
                   if n.endswith(("running_mean", "running_var", "num_batches_tracked"))]
 
+    pending = 0  # backward passes accumulated since the last optimizer step
+
     def optimizer_step():
-        scaler.unscale_(optimizer)
-        nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        scale_before = scaler.get_scale()
-        scaler.step(optimizer)
-        scaler.update()
+        """Only a window holding a backward steps: one of only non-finite batches has no
+        gradients (GradScaler.step would raise "No inf checks were recorded")."""
+        nonlocal pending
+        if pending:
+            scaler.unscale_(optimizer)
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            scale_before = scaler.get_scale()
+            scaler.step(optimizer)
+            scaler.update()
+            if scaler.get_scale() == scale_before and scheduler.last_epoch < scheduler.total_steps - 1:
+                scheduler.step()
         optimizer.zero_grad(set_to_none=True)
-        if scaler.get_scale() == scale_before and scheduler.last_epoch < scheduler.total_steps - 1:
-            scheduler.step()
+        pending = 0
 
     if args.eval_init:
         r = evaluate(model, val_loader, val_ds, device, amp_dtype, use_amp, blank, criterion)
@@ -468,6 +475,7 @@ def train(args):
             loss = criterion(log_probs, targets.to(device), input_lengths, target_lengths.to(device))
             if torch.isfinite(loss):
                 scaler.scale(loss / args.accum_steps).backward()
+                pending += 1
                 loss_sum += loss.item()
                 n_ok += 1
             else:  # a NaN forward already touched BatchNorm stats — restore them

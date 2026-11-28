@@ -582,3 +582,18 @@ signs signed one-handed, same signer as blocks A–C signed with both hands) is 
 confirmed: app users with both hands free (webcam, phone on a stand) sign forms the model mostly saw
 in WLASL only; hand-held phone users match the training data. Sem-Lex (Deaf signers, likely
 two-handed) would help on both counts.
+
+### Trainer step guards (2026-11-28, from the code audit)
+
+Two optimizer-step bugs, fixed in `isolated/train.py`, `phrases/train.py` and
+`pretrain/fingerspelling.py` (each now counts the backward passes in the current accumulation window):
+a window made only of non-finite batches has no gradients, and `GradScaler.step` (fp16, the Kaggle
+T4) then raises "No inf checks were recorded for this optimizer" — reproduced on CPU after one normal
+step. phrases / fingerspelling stepped at every window boundary, so a single all-non-finite window
+would have ended the run; it never happened (CTC `zero_infinity=True`). Such a window now just zeroes
+the gradients; the scheduler does not advance (as for a GradScaler-skipped step). `isolated/train.py`
+also advanced OneCycleLR on GradScaler-skipped steps (now only when the scale is unchanged, as the
+other two) and, when the last batch of a window was non-finite, skipped the step and merged that
+window into the next (now the window ends on schedule). Unchanged whenever a window has gradients —
+every run so far. Note: `check_freeze --profile` requires `phrases/train.py` to equal the spec's
+commit, so check older specs from their own commit (e.g. a `git worktree`).
