@@ -1075,6 +1075,11 @@ at 2de95c1); (2) the run-to-run noise of this recipe, which no comparison so far
   runs log non-finite skips) and `core/data/contract.py` (only clips with no pose in any frame, which the
   accepted releases do not contain). Same releases (accepted ASL Signs, WLASL-all, PopSign), init,
   vocabulary, folds, epochs / patience, augmentation; `cudnn.benchmark` off as before.
+  *Amendment (2026-11-28, before any result):* the first `islr-seed07-s42` stopped at the frozen-spec check on
+  `runtime_packages` only — Kaggle's unpinned image changed 38 of 938 installed packages since the reference
+  (cloud SDKs and tools, e.g. boto3 1.41.5 → 1.44.4; none of torch, numpy, scipy, pandas, lmdb, scikit-learn,
+  triton or any CUDA / cuDNN / nvidia package). The core runtime (Python, torch, CUDA, cuDNN, device, numpy,
+  pandas, scipy, lmdb, scikit-learn) matched and stays strict; the runs add `--allow-diff runtime_packages`.
 - **Checkpoint.** The trainer's rule: lowest WER on the run's own validation phrases. Scored once on each
   set below; no other checkpoint.
 - **Measured per run (no test set):** best own-set validation WER; WER of the chosen checkpoint on the
