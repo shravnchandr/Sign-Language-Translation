@@ -135,6 +135,10 @@ def main() -> None:
     p.add_argument("--data-dir", required=True, type=Path, help="the accepted ASL Signs release the run trained on")
     p.add_argument("--lmdb-path", type=Path)
     p.add_argument("--vocab", type=Path, help="the run's --vocab map (needed to rebuild its validation phrases)")
+    p.add_argument("--phrases-spec", type=Path,
+                   help="score on another run's validation phrases (its experiment_spec.json; same val fold and "
+                        "phrase recipe required) instead of the checkpoint's own — e.g. seed replicates on one set")
+    p.add_argument("--per-phrase", type=Path, help="CSV of greedy errors per phrase (paired comparisons)")
     p.add_argument("--beams", type=int, nargs="*", default=[5, 10])
     p.add_argument("--blank-bias", type=float, nargs="*", default=[-2.0, -1.0, -0.5, 0.5, 1.0])
     p.add_argument("--temperatures", type=float, nargs="*", default=[0.5, 0.75, 1.25, 1.5, 2.0, 2.5, 3.0])
@@ -146,6 +150,14 @@ def main() -> None:
     a = p.parse_args()
 
     spec = json.loads(a.checkpoint.with_name("experiment_spec.json").read_text())
+    if a.phrases_spec:
+        other = json.loads(a.phrases_spec.read_text())
+        keys = ("val_fold", "n_folds", "val_phrases", "max_frames", "random_frac", "max_signs", "trans_min",
+                "trans_max", "min_detected", "holdout_frac")
+        diff = [k for k in keys if other["recipe"][k] != spec["recipe"][k]]
+        if diff:
+            raise SystemExit(f"--phrases-spec recipe differs from the checkpoint's on {diff}")
+        spec = other  # its seed and val_set digest define the phrases
     meta = json.loads(a.checkpoint.with_name("phrases_meta.json").read_text())
     r = spec["recipe"]
     base = canonical()
@@ -173,7 +185,9 @@ def main() -> None:
     xs, refs = [it[0] for it in items], [list(it[2]) for it in items]
     logits = [o.numpy() for o in batched_forward(model, xs, a.batch_size)]
     sel = decode_all(logits, refs, blank, a.beams, a.blank_bias)
-    summary = {"checkpoint": str(a.checkpoint), "val_set": digest,
+    if a.per_phrase:
+        pd.DataFrame(sel["greedy"]).to_csv(a.per_phrase, index_label="phrase")
+    summary = {"checkpoint": str(a.checkpoint), "val_set": digest, "phrases_spec": str(a.phrases_spec or ""),
                "selection": {k: summarise(v) for k, v in sel.items()}}
     g = pd.Series([e["exact"] for e in sel["greedy"]])
     summary["selection_mcnemar_exact_vs_greedy"] = {k: mcnemar(g, pd.Series([e["exact"] for e in v]))

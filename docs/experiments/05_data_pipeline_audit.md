@@ -1097,3 +1097,40 @@ at 2de95c1); (2) the run-to-run noise of this recipe, which no comparison so far
   floor, in addition to its own paired test against the seed-42 baseline (a paired test against one
   run cannot see training-seed noise).
 - **Not established by any of this:** a product improvement.
+
+### Result: seed baseline (2026-11-28) — reproduction passes; seed noise is larger than several earlier "significant" gaps
+
+Runs `islr-seed07-s42` / `-s43` / `-s44` at 17d8adc (T4); every spec passed `check_freeze --commit 17d8adc
+--profile phrases07 [--seed N]` (16 checks). Launch notes: queued attempts cancelled by hand were relaunched
+unchanged; one s44 attempt stopped before training because Kaggle mounted the reference-spec dataset at
+`/kaggle/input/<slug>` instead of `/kaggle/input/datasets/<user>/<slug>` — relaunched with the
+`{DATASET_islr_reference_spec_phrases05}` placeholder (no recipe change). Frozen phrases07 was scored on
+ASL Citizen validation and ASL Signs fold 0 inside the s42 notebook (mounted `islr-frozen-phrases07` output).
+
+Single-sign exact decode (selection-side sets only):
+
+| Set | Clips | frozen 07 | s42 | s43 | s44 | Seed floor (max seed pair) | \|s42 − f07\| |
+|---|---|---|---|---|---|---|---|
+| PopSign development | 2,677 | 87.08 % | 87.45 % | 86.55 % | 86.51 % | 0.93 pt | 0.37 pt |
+| ASL Signs fold 0 | 14,076 | 67.87 % | 67.53 % | 67.83 % | 67.28 % | 0.55 pt | 0.35 pt |
+| ASL Citizen validation | 1,045 | 76.84 % | 76.27 % | 78.28 % | 75.50 % | 2.78 pt | 0.57 pt |
+
+Greedy WER on the seed-42 validation phrases (`decoding --phrases-spec`, 3,000 phrases, digest 7762260cf014928e —
+the same set frozen 07 used, same seed): frozen 07 0.2327, s42 0.2323 (= its training log), s43 0.2394,
+s44 0.2425; seed floor 0.0103 (s42 vs s44, paired bootstrap 95 % CI [−0.0176, −0.0031]). Caveat: frozen 07 and
+s42 chose their checkpoint on this set, s43 / s44 on their own, so this set favours the first two; the
+real-clip sets have no such bias.
+
+- **Reproduction check: passes** on all three real-clip sets (|s42 − f07| below the seed floor each time);
+  current code reproduces frozen phrases07 within seed noise.
+- **Noise floor for later ablations** (pre-registered rule, frozen 07 included since the check passed —
+  unchanged by including it): PopSign development 0.93 points, ASL Signs fold 0 0.59 points
+  (f07 vs s44), ASL Citizen validation 2.78 points, seed-42-phrase WER 0.0103.
+- **Paired tests see seed noise as significant.** Same recipe, different seed: s43 vs s44 on ASL Citizen
+  validation McNemar p = 0.0015 (+25 / −54); frozen 07 vs s44 on ASL Signs fold 0 p = 0.049; s42 vs s44
+  exact-phrase p = 0.0075. A paired test between two single runs measures clip-sampling noise only, which is
+  why the floor rule is required on top of it. Earlier single-run comparisons in this log should be read
+  with this in mind: phrases07 vs phrases05 on ASL Citizen test (+2.5 points, p = 2e-5) is inside the
+  ASL Citizen validation seed spread (different split, same kind of set); PopSign development 72.8 → 87.1 %
+  (frozen 05 → 07) is far outside it; phrases07-add4's −0.1 point on PopSign development was within it.
+- Results: `results/phrases/seed07/` (runs, `real_clip_pairs.json`, `wer_on_s42val.json`, per-phrase CSVs).
