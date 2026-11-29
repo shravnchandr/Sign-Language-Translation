@@ -542,3 +542,23 @@ shows sits in run-to-run variance (fold 0 +2.16 points), in one model of the sam
   passing the same primary. Reported either way: WER on the seed-42 phrases vs 0.2323 (floor 0.0103),
   EMA vs raw WER per epoch.
 - **Not established by any of this:** a product improvement.
+
+### Result: EMA weights (2026-11-29) — primary fails; no detectable difference from the seed-42 baseline
+
+`islr-ema07-s42` (T4). **Deviation from the registration:** launched at 4044084, not dc464b4 — the only
+commit between them is the docs split of this log (`git diff --stat dc464b4 4044084`: docs/experiments
+only); against its own commit the spec passes `check_freeze --profile phrases07-ema --seed 42` (16 checks).
+
+| Set | s42 | EMA | Δ | Floor | McNemar |
+|---|---|---|---|---|---|
+| ASL Signs fold 0 (primary) | 67.53 % | 67.52 % | −0.01 pt | 0.59 | +697 / −698, p = 1.0 |
+| PopSign development (guard) | 87.45 % | 87.26 % | −0.19 pt | 0.93 | +93 / −98, p = 0.77 |
+| ASL Citizen validation (guard) | 76.27 % | 76.46 % | +0.19 pt | 2.78 | +28 / −26, p = 0.89 |
+
+Validation WER (the seed-42 phrases, the run's own set): EMA 0.2319 vs 0.2323, inside the 0.0103 floor.
+Primary fails; guards pass; **not adopted**, no second seed. Raw vs EMA WER per epoch explains it: EMA is
+far ahead mid-run (epoch 7 0.299 vs 0.346, epoch 14 0.247 vs 0.278) and the gap closes as OneCycleLR
+anneals to ~0 (epoch 30: 0.2319 both; best EMA = last epoch). The annealed schedule already gives the
+weight averaging EMA would add, so the ensemble's gain (fold 0 +2.16) is not variance that averaging
+along one trajectory removes — it comes from different trajectories. EMA could still matter for a shorter
+or constant-LR schedule (not tested). Results: `results/phrases/seed07/ema42/`, `ema42_vs_s42.json`.
