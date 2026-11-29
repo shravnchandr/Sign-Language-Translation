@@ -38,6 +38,7 @@ Usage (from the project root):
 """
 
 import argparse
+import copy
 import json
 import math
 import random
@@ -96,6 +97,21 @@ def load_backbone(model, path: str) -> None:
 
 
 @torch.no_grad()
+@torch.no_grad()
+def ema_update(ema, model, decay: float, n: int) -> float:
+    """One EMA step after the n-th optimizer step (n from 0): float parameters and buffers (BatchNorm
+    statistics) move toward the model's at rate 1 − d, d = min(decay, (1 + n) / (10 + n)) so early steps
+    are not tied to the initial weights; integer buffers (num_batches_tracked) copied. Returns d."""
+    d = min(decay, (1 + n) / (10 + n))
+    for (ke, e), (km, m) in zip(ema.state_dict().items(), model.state_dict().items()):
+        assert ke == km, (ke, km)
+        if e.is_floating_point():
+            e.mul_(d).add_(m.detach(), alpha=1 - d)
+        else:
+            e.copy_(m)
+    return d
+
+
 def evaluate(model, loader, val_ds, device, amp_dtype, use_amp, blank, criterion):
     model.eval()
     loss_sum, n_batches = 0.0, 0
@@ -252,6 +268,9 @@ def _manifest(data_dir: str) -> dict | None:
 # paths are free because the data is compared by content). Anything else needs --allow-diff.
 ALLOWED_DIFF = {"extra_data_dir", "extra_frac", "extra_lmdb_path", "extra_kinds", "out_dir", "num_workers",
                 "frozen_spec", "allow_diff", "data_dir", "lmdb_path", "init", "vocab"}
+# Recipe arguments added after a reference spec was written, at the value that reproduces the earlier
+# behaviour: a reference without the key equals this value (any other value still needs --allow-diff).
+LATER_DEFAULTS = {"ema_decay": 0.0}
 
 
 RUNTIME_CORE = ("torch", "numpy", "pandas", "scipy", "lmdb", "scikit-learn")
@@ -317,8 +336,9 @@ def spec_differences(ref: dict, spec: dict, allowed: set, allowed_top: set = fro
         diff["code"] = (ref.get("code"), spec.get("code"))
     diff = {k: v for k, v in diff.items() if k not in allowed_top}
     r0, r1 = ref.get("recipe", {}), spec["recipe"]
-    diff.update({f"recipe.{k}": (r0.get(k), r1.get(k)) for k in sorted(set(r0) | set(r1))
-                 if k not in allowed and r0.get(k) != r1.get(k)})
+    get = lambda r, k: r[k] if k in r else LATER_DEFAULTS.get(k)  # noqa: E731
+    diff.update({f"recipe.{k}": (get(r0, k), get(r1, k)) for k in sorted(set(r0) | set(r1))
+                 if k not in allowed and get(r0, k) != get(r1, k)})
     return diff
 
 
@@ -426,11 +446,14 @@ def train(args):
                   if n.endswith(("running_mean", "running_var", "num_batches_tracked"))]
 
     pending = 0  # backward passes accumulated since the last optimizer step
+    # EMA of the weights (--ema-decay > 0): evaluated, selected and saved instead of the raw model.
+    ema = copy.deepcopy(model).eval().requires_grad_(False) if args.ema_decay > 0 else None
+    ema_updates = 0
 
     def optimizer_step():
         """Only a window holding a backward steps: one of only non-finite batches has no
         gradients (GradScaler.step would raise "No inf checks were recorded")."""
-        nonlocal pending
+        nonlocal pending, ema_updates
         if pending:
             scaler.unscale_(optimizer)
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -439,6 +462,9 @@ def train(args):
             scaler.update()
             if scaler.get_scale() == scale_before and scheduler.last_epoch < scheduler.total_steps - 1:
                 scheduler.step()
+            if ema is not None:
+                ema_update(ema, model, args.ema_decay, ema_updates)
+                ema_updates += 1
         optimizer.zero_grad(set_to_none=True)
         pending = 0
 
@@ -486,7 +512,10 @@ def train(args):
             if (step + 1) % args.accum_steps == 0 or step + 1 == n_steps:
                 optimizer_step()
 
-        r = evaluate(model, val_loader, val_ds, device, amp_dtype, use_amp, blank, criterion)
+        if ema is not None:  # the raw model is logged for comparison; the EMA is what is selected
+            raw = evaluate(model, val_loader, val_ds, device, amp_dtype, use_amp, blank, criterion)
+            print(f"  raw model: Val WER {raw['wer']:.4f} | exact {raw['exact']:.4f} | single {raw['single']:.4f}")
+        r = evaluate(ema if ema is not None else model, val_loader, val_ds, device, amp_dtype, use_amp, blank, criterion)
         signers = " ".join(f"{k}:{v:.3f}" for k, v in r["per_signer"].items())
         print(f"Epoch {epoch + 1:3d}/{args.epochs} | Train Loss {loss_sum / max(n_ok, 1):.4f} | "
               f"Val Loss {r['loss']:.4f} | Val WER {r['wer']:.4f} | exact {r['exact']:.4f} | "
@@ -497,12 +526,13 @@ def train(args):
         print(f"  per-signer WER: {signers} | by kind: {kinds}")
         if r["wer"] < best_wer:
             best_wer, patience = r["wer"], 0
-            torch.save(model.state_dict(), out_dir / "best_phrases.pth")
+            torch.save((ema if ema is not None else model).state_dict(), out_dir / "best_phrases.pth")
             meta = {"arch": args.arch, "d_model": args.d_model, "n_layers": args.n_layers,
                     "n_heads": args.n_heads,
                     "vocab": args.vocab or "sign_to_prediction_index_map.json",
                     "blank": blank, "val_fold": args.val_fold, "epoch": epoch + 1,
                     "val_wer": r["wer"], "val_exact": r["exact"], "init": args.init,
+                    "ema_decay": args.ema_decay,
                     "extra_data": [{"dir": d, "frac": f} for d, f in
                                    zip(args.extra_data_dir, args.extra_frac)],
                     "extra_kinds": args.extra_kinds, "research_only": research_only,
@@ -560,6 +590,9 @@ def main():
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--accum-steps", type=int, default=2)
     p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--ema-decay", type=float, default=0.0,
+                   help="EMA of the weights (e.g. 0.999 per optimizer step): validated, selected and saved in place "
+                        "of the raw model (raw WER still logged); 0 = off (earlier behaviour)")
     p.add_argument("--num-workers", type=int, default=4)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--aug-rotate", type=float, default=15.0)

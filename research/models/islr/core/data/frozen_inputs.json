@@ -164,6 +164,7 @@
   "phrases06 (research only)": "--extra-data-dir {WLASL_ALL_DIR} {ASLC_DIR} --extra-lmdb-path {WLASL_ALL_DIR}/wlasl_all.lmdb.mdb {ASLC_DIR}/aslcitizen.lmdb.mdb --extra-frac 0.3 0.15 --extra-kinds identical variant",
   "phrases07": "--extra-data-dir {WLASL_ALL_DIR} {POPSIGN_DIR} --extra-lmdb-path {WLASL_ALL_DIR}/wlasl_all.lmdb.mdb {POPSIGN_DIR}/popsign.lmdb.mdb --extra-frac 0.3 0.2",
   "phrases07-w50": "--extra-data-dir {WLASL_ALL_DIR} {POPSIGN_DIR} --extra-lmdb-path {WLASL_ALL_DIR}/wlasl_all.lmdb.mdb {POPSIGN_DIR}/popsign.lmdb.mdb --extra-frac 0.5 0.2",
-  "phrases07-add4": "--extra-data-dir {WLASL_ALL_DIR} {POPSIGN_DIR} --extra-lmdb-path {WLASL_ALL_DIR}/wlasl_all.lmdb.mdb {POPSIGN_DIR}/popsign.lmdb.mdb --extra-frac 0.3 0.2"
+  "phrases07-add4": "--extra-data-dir {WLASL_ALL_DIR} {POPSIGN_DIR} --extra-lmdb-path {WLASL_ALL_DIR}/wlasl_all.lmdb.mdb {POPSIGN_DIR}/popsign.lmdb.mdb --extra-frac 0.3 0.2",
+  "phrases07-ema": "--extra-data-dir {WLASL_ALL_DIR} {POPSIGN_DIR} --extra-lmdb-path {WLASL_ALL_DIR}/wlasl_all.lmdb.mdb {POPSIGN_DIR}/popsign.lmdb.mdb --extra-frac 0.3 0.2 --ema-decay 0.999"
  }
 }

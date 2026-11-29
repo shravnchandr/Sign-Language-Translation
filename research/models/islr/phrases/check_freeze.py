@@ -58,7 +58,7 @@ def main() -> None:
     p.add_argument("--vocab-map", required=True, type=Path, help="the WLASL-all release's label map (the run's --vocab)")
     p.add_argument("--init", required=True, type=Path, help="local copy of the frozen initial checkpoint")
     p.add_argument("--commit", help="expected code revision (default: any clean commit containing the freeze record)")
-    p.add_argument("--profile", choices=["phrases05", "phrases06", "phrases07", "phrases07-w50", "phrases07-add4"],
+    p.add_argument("--profile", choices=["phrases05", "phrases06", "phrases07", "phrases07-w50", "phrases07-add4", "phrases07-ema"],
                    help="also require this comparison run's full recipe and extra sources")
     p.add_argument("--seed", type=int, help="expected seed of a seed replicate (default: the frozen seed); its "
                    "validation phrases differ (drawn with seed + 1000), the recipe must otherwise match")
