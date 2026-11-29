@@ -1166,3 +1166,28 @@ come from stitched multi-sign phrases (transitions, holds), and single-sign clip
 distribution — most visible in decoding. Not established: the implementation's positive control
 (adapting on held-out signers' synthetic phrases should not hurt) has not been run. Per-signer BatchNorm
 adaptation for single-sign use is dropped; it is also no evidence for a LayerNorm swap.
+
+### Pre-registration: EMA weights — phrases07 recipe + `--ema-decay 0.999`, seed 42 (registered 2026-11-28, before launch)
+
+Question: does an exponential moving average of the weights recover part of the accuracy the seed ensemble
+shows sits in run-to-run variance (fold 0 +2.16 points), in one model of the same size and cost?
+
+- **Arm.** Profile `phrases07-ema` (= `phrases07` + `--ema-decay 0.999`, e5fd5c4); seed 42; code at the
+  commit that registers this; Kaggle `islr-ema07-s42` (T4); reference spec `islr-reference-spec-phrases05`,
+  `--allow-diff spec_only code runtime_packages ema_decay`; the spec must pass `check_freeze --commit <this
+  commit> --profile phrases07-ema`. Decay fixed a priori, not tuned: 0.999 per optimizer step (~625 steps per
+  epoch → averaging horizon ~1,000 steps ≈ 1.6 epochs), warm-up d = min(0.999, (1 + n) / (10 + n)); BatchNorm
+  statistics averaged with the weights. Everything else = the seed-42 baseline (`islr-seed07-s42`).
+- **Checkpoint.** The EMA weights with the lowest WER on the run's own validation phrases (= the seed-42
+  phrases, digest 7762260cf014928e, the baseline's set); the raw model's WER is logged per epoch, not used.
+- **Comparator.** The seed-42 baseline (same seed, phrases, selection rule); noise floors from the seed
+  baseline.
+- **Primary (ASL Signs fold 0 exact decode, 14,076 clips).** Passes iff EMA − s42 > 0.59 points (the floor)
+  and paired McNemar p < 0.05.
+- **Guards.** PopSign development (2,677) not below s42 by more than 0.93 points; ASL Citizen validation
+  (1,045) not below s42 by more than 2.78 points.
+- **Adoption** additionally requires PopSign development ≥ s42 (fold 0 signers are the checkpoint-selection
+  signers, so a fold-0-only gain may be selection-side) and a second seed (43, against `islr-seed07-s43`)
+  passing the same primary. Reported either way: WER on the seed-42 phrases vs 0.2323 (floor 0.0103),
+  EMA vs raw WER per epoch.
+- **Not established by any of this:** a product improvement.
