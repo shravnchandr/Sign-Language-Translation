@@ -1134,3 +1134,35 @@ real-clip sets have no such bias.
   ASL Citizen validation seed spread (different split, same kind of set); PopSign development 72.8 → 87.1 %
   (frozen 05 → 07) is far outside it; phrases07-add4's −0.1 point on PopSign development was within it.
 - Results: `results/phrases/seed07/` (runs, `real_clip_pairs.json`, `wer_on_s42val.json`, per-phrase CSVs).
+
+### Follow-ups on the seed baseline (2026-11-28): seed ensemble, per-signer AdaBN, weight averaging — all offline, no GPU
+
+**Seed ensemble** (`evaluation.seed_ensemble`; frame-averaged log-probabilities → greedy; every member first
+reproduces its own `cross_dataset` per-clip result exactly). Fold 0 and ASL Citizen validation scored in
+the private CPU notebook `islr-seed07-ensemble` (ASL Citizen never leaves Kaggle).
+
+| Set | Members (s42 / s43 / s44) | s42+s43+s44 | vs best member | + frozen 07 | Seed floor |
+|---|---|---|---|---|---|
+| ASL Signs fold 0 (14,076) | 67.53 / 67.83 / 67.28 % | **69.99 %** (pooled 71.70) | +2.16 pt, +701 / −397, p = 3.5e-20 | 70.16 % | 0.59 pt |
+| PopSign development (2,677) | 87.45 / 86.55 / 86.51 % | 88.38 % (pooled 89.88) | +0.93 pt, +79 / −54, p = 0.037 | 88.05 % | 0.93 pt |
+| ASL Citizen validation (1,045) | 76.27 / 78.28 / 75.50 % | 78.37 % (pooled 79.52) | +0.09 pt, +22 / −21, p = 1 | 78.66 % | 2.78 pt |
+
+Run-to-run variance holds real accuracy on fold 0 (well above the floor, every 2-member pair already
++1.6 to +1.8 points), at the floor on PopSign development, none detectable on ASL Citizen validation.
+Fold 0 signers are the checkpoint-selection signers (validation phrases are stitched from their clips),
+so its gain may be partly selection-side. Shipping the ensemble = 3× size and latency; a single-model
+route (EMA weights, distillation) would recover only part of it.
+
+**Weight averaging of the three seeds** (uniform soup, same init fold0-graph, BatchNorm buffers averaged),
+PopSign development: exact 30.07 %, pooled 80.61 % (best member 87.45 / 88.79 %) — the fine-tuned seeds
+are not in one linearly connected basin (decoding collapses first). Not pursued.
+
+**Per-signer AdaBN on the phrase model** (`evaluation.adabn`; PopSign development, per signer two-fold
+held-out halves, BatchNorm statistics re-estimated on 10 / 25 / 50 / all ≈ 445 unlabelled single-sign clips):
+every model and every signer loses — exact decode −5.5 to −7.7 points with all clips, −6.0 to −9.4 with 10
+(all p < 1e-20); pooled top-1 −0.4 to −1.0 with all clips. The isolated classifier's +1.1 to +1.5
+(02_isolated_folds.md) adapted on the same kind of input it was trained on; the phrase model's statistics
+come from stitched multi-sign phrases (transitions, holds), and single-sign clips move them off that
+distribution — most visible in decoding. Not established: the implementation's positive control
+(adapting on held-out signers' synthetic phrases should not hurt) has not been run. Per-signer BatchNorm
+adaptation for single-sign use is dropped; it is also no evidence for a LayerNorm swap.
